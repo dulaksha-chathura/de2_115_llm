@@ -56,11 +56,11 @@ class JTAG:
         total = len(data)
         self.shift(1, 32, addr)
         t0 = time.time()
-        for i in range(0, total, 4):              # 1 word per shift prevents toggle overrun
-            c = data[i:i+4]
-            self.shift(2, 32, int.from_bytes(c, "little"))
-            if label and ((i + 4) % 4096 == 0 or i + 4 == total):
-                done = i + 4
+        for i in range(0, total, 2048):           # 512 words per burst via 1024-word dcfifo
+            c = data[i:i+2048]
+            self.shift(2, len(c) * 8, int.from_bytes(c, "little"))
+            if label and ((i + len(c)) % 16384 == 0 or i + len(c) == total):
+                done = i + len(c)
                 pct = 100.0 * done / total
                 dt = max(1e-3, time.time() - t0)
                 kbps = (done / 1024.0) / dt
@@ -156,3 +156,5 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
