@@ -1,0 +1,29 @@
+# Quartus generated build & database folders
+quartus/db/
+quartus/incremental_db/
+quartus/output_files/
+quartus/greybox_tmp/
+quartus/simulation/
+*.rpt
+*.summary
+*.smsg
+*.pin
+*.jdi
+*.sof
+*.pof
+*.sld
+*.qws
+
+# Python virtual environments & cache
+.venv/
+.venv_win/
+__pycache__/
+*.pyc
+
+# Large LLM model weights & quantized binaries (keep fw/firmware.bin!)
+host/*.bin
+!fw/firmware.bin
+
+# Simulation temporary outputs
+sim/*.vvp
+sim/*.vcd
