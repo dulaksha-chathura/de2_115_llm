@@ -1,3 +1,7 @@
+cd E:\de2_115_llm\host
+python run.py gen --tokenizer tokenizer.bin --mode compare --steps 128 --prompt "Once upon a time"
+_______________________________________________________________________________________________________
+
 # stories260K on DE2-115 (no Platform Designer needed)
 
     rtl/      top level + PLL, SDRAM controller, JTAG master, accelerator, PicoRV32
