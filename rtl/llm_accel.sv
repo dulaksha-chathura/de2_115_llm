@@ -1,6 +1,6 @@
 // INT8 matrix-vector DMA engine: out[r] = sum_c W[r][c] * x[c]   (int32 results)
 // Registers: 0x00 W: start / R: busy, 0x04 W addr, 0x08 X addr, 0x0C OUT addr,
-//            0x10 N (columns, multiple of 4, <=512), 0x14 D (rows)
+//            0x10 N (columns, multiple of 4, <=2048), 0x14 D (rows)
 module llm_accel (
     input  logic        clk, rst,
     input  logic        s_valid,          // register slave (from CPU)
@@ -17,19 +17,19 @@ module llm_accel (
     typedef enum logic [2:0] {IDLE, LOADX, ROW, MAC1, MAC2, STORE} state_t;
     state_t state;
     logic [31:0] w_base, x_base, o_base, w_ptr, o_ptr, rows, row;
-    logic [9:0]  n;
-    logic [7:0]  k, words;
+    logic [11:0] n;
+    logic [9:0]  k, words;
     logic signed [31:0] acc;
     logic signed [15:0] p0, p1, p2, p3;
-    (* ramstyle = "M9K" *) logic [31:0] xbuf [0:127];
+    (* ramstyle = "M9K" *) logic [31:0] xbuf [0:511];
     logic [31:0] xq;
 
-    assign words   = n[9:2];
+    assign words   = n[11:2];
     assign s_rdata = {31'b0, state != IDLE};
 
     always_ff @(posedge clk) begin
-        if (state == LOADX && m_valid && m_ready) xbuf[k[6:0]] <= m_rdata;
-        xq <= xbuf[k[6:0]];
+        if (state == LOADX && m_valid && m_ready) xbuf[k[8:0]] <= m_rdata;
+        xq <= xbuf[k[8:0]];
     end
 
     always_ff @(posedge clk) begin
@@ -40,7 +40,7 @@ module llm_accel (
                 3'd1: w_base <= s_wdata;
                 3'd2: x_base <= s_wdata;
                 3'd3: o_base <= s_wdata;
-                3'd4: n      <= s_wdata[9:0];
+                3'd4: n      <= s_wdata[11:0];
                 3'd5: rows   <= s_wdata;
                 default: ;
             endcase
@@ -80,3 +80,4 @@ module llm_accel (
         end
     end
 endmodule
+

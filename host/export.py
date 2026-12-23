@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""stories260K.bin (llama2.c float checkpoint) -> model.bin for the FPGA."""
+"""stories15M.bin / stories42M.bin (llama2.c float checkpoint) -> model.bin with INT8 embeddings."""
 import sys, struct
 import numpy as np
 
@@ -33,7 +33,12 @@ def export(cfg, w, path):
         while len(blob) % 4: blob.append(0)
         off = 1024 + len(blob); blob.extend(a.tobytes()); return off
     q16 = lambda a: np.round(np.asarray(a, "f8") * 65536).astype("<i4")
-    head[8] = add(q16(w["emb"]))
+
+    # Quantize embedding table to INT8 (saves ~49 MB on stories42M)
+    emb_s = float(np.abs(w["emb"]).max()) / 127 or 1.0
+    head[8] = add(np.round(w["emb"] / emb_s).astype("i1"))
+    head[255] = int(round(emb_s * 65536))  # Q16 embedding dequantization scale
+
     ang = np.arange(seq)[:, None] / 10000.0 ** (np.arange(0, hs, 2) / hs)
     head[9] = add(q16(np.stack([np.cos(ang), np.sin(ang)], -1)))
     head[10], head[11], head[12] = add(q16(w["ra"])), add(q16(w["rf"])), add(q16(w["rn"]))
@@ -48,7 +53,8 @@ def export(cfg, w, path):
     mat(nl*7, w["out"])
     while len(blob) % 4: blob.append(0)
     open(path, "wb").write(head.tobytes() + bytes(blob))
-    print(f"{path}: {1024+len(blob)} bytes, config {cfg}")
+    print(f"{path}: {1024+len(blob)} bytes ({(1024+len(blob))/1048576:.2f} MB), config {cfg}")
 
 if __name__ == "__main__":
     export(*load(sys.argv[1]), sys.argv[2] if len(sys.argv) > 2 else "model.bin")
+

@@ -4,7 +4,7 @@
 import argparse, atexit, os, random, socket, struct, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-MODEL, MB, CLK = 0x08000000, 0x08200000, 50e6
+MODEL, MB, CLK = 0x08000000, 0x0B880000, 50e6
 
 class JTAG:
     def __init__(self):
@@ -43,35 +43,31 @@ class JTAG:
             sys.exit("JTAG error: " + line[4:])
         sys.exit("Unexpected JTAG reply: " + line)
 
-    def shift(self, ir, bits, value):
-        self.f.write(f"{ir} {bits} {value:0{bits//4}X}\n")
+    def command(self, text):
+        self.f.write(text + "\n")
         self.f.flush()
         return self._reply()
 
     def cpu(self, run):
-        self.shift(0, 32, int(run))
+        self.command(f"c {int(run)}")
 
     def write(self, addr, data, label=None):
         data = data + bytes(-len(data) % 4)
-        total = len(data)
-        self.shift(1, 32, addr)
-        t0 = time.time()
-        for i in range(0, total, 2048):           # 512 words per burst via 1024-word dcfifo
-            c = data[i:i+2048]
-            self.shift(2, len(c) * 8, int.from_bytes(c, "little"))
-            if label and ((i + len(c)) % 16384 == 0 or i + len(c) == total):
-                done = i + len(c)
-                pct = 100.0 * done / total
-                dt = max(1e-3, time.time() - t0)
-                kbps = (done / 1024.0) / dt
-                bar = "#" * int(pct // 4) + "-" * (25 - int(pct // 4))
-                print(f"\r{label}: [{bar}] {pct:5.1f}% ({done//1024}/{total//1024} KB, {kbps:.1f} KB/s)", end="", flush=True)
+        total, t0 = len(data), time.time()
+        for i in range(0, total, 16384):          # one retryable transaction per 16 KB
+            block = data[i:i+16384]
+            chunks = [block[k:k+2048] for k in range(0, len(block), 2048)]
+            hexes = " ".join(f"{int.from_bytes(c, 'little'):0{2*len(c)}X}" for c in chunks)
+            self.command(f"w {addr+i:08X} {hexes}")
+            if label:
+                done = i + len(block)
+                kbps = done / 1024 / max(1e-3, time.time() - t0)
+                print(f"\r{label}: {100*done/total:5.1f}% ({done//1024}/{total//1024} KB, {kbps:.1f} KB/s)", end="", flush=True)
         if label:
             print()
 
     def read(self, addr, n=1):
-        self.shift(1, 32, addr)
-        return [int(self.shift(3, 32, 0), 16) for _ in range(n)]
+        return [int(x, 16) for x in self.command(f"r {addr:08X} {n}").split()]
 
 def load_tok(path):
     d = open(path, "rb").read(); p = 4; vocab = []; scores = []
@@ -101,16 +97,36 @@ def generate(j, a, vocab, scores, mode):
     j.write(MB + 0x1000, struct.pack(f"<{len(prompt)}I", *prompt))
     j.cpu(True)
     print(a.prompt, end="", flush=True)
-    shown = 0
+    shown, done, last, text = 0, 0, 0, ""
+    t0 = beat = time.time()
+    alive = False
+    print()
     while True:
-        status, count = j.read(MB, 2)
-        if status == 0xBAD00000: sys.exit("\nfirmware found no model in SDRAM")
-        if count > shown:
+        status, count, low = j.read(MB, 3)
+        now = time.time()
+        if status == 0xBAD00000: sys.exit("firmware found no model in SDRAM")
+        if not alive and status in (0xCAFEBABE, 0xD0E):
+            alive = True
+            print(f"[{now-t0:6.0f} s] firmware is running", flush=True)
+        if not alive and now - t0 > 30:
+            sys.exit("Firmware never reported in. Rebuild firmware.bin from the current llm.c; check LEDR2/LEDR3.")
+        if shown < count <= a.steps:
             for t in j.read(MB + 0x100 + 4 * shown, count - shown):
-                print(vocab[t].decode("utf8", "replace"), end="", flush=True)
+                if 0 <= t < len(vocab):
+                    text += vocab[t].decode("utf8", "replace")
             shown = count
         if status == 0xD0E and shown >= j.read(MB + 4)[0]: break
+        if low != last:                        # firmware updates this after every position
+            last, done, beat = low, done + 1, now
+            print(f"[{now-t0:6.0f} s] position {done} done: {a.prompt}{text}", flush=True)
+        elif now - beat >= 30:
+            beat = now
+            acc_n, cpu_n = j.read(0x2000000C)[0], j.read(0x20000008)[0]   # SDRAM access counters
+            busy = j.read(0x10000000)[0] & 1                              # accelerator busy flag
+            print(f"[{now-t0:6.0f} s] still computing position {done+1}: accelerator accesses "
+                  f"{acc_n:,}, CPU accesses {cpu_n:,}, accelerator busy={busy}", flush=True)
         time.sleep(0.5)
+    print(f"\n{a.prompt}{text}")
     r = j.read(MB, 12)
     total, mv = r[2] | r[3] << 32, r[8] | r[9] << 32
     positions = max(1, len(prompt) - 1 + shown)
@@ -127,7 +143,7 @@ def main():
     ap.add_argument("--steps", type=int, default=128)
     ap.add_argument("--mode", choices=["cpu", "accel", "switch", "compare"], default="switch")
     ap.add_argument("--model", default="model.bin")
-    ap.add_argument("--tokenizer", default="tok512.bin")
+    ap.add_argument("--tokenizer", default="tokenizer.bin")
     ap.add_argument("--firmware", default=os.path.join(HERE, "..", "fw", "firmware.bin"))
     ap.add_argument("--no-upload", action="store_true", help="skip uploading firmware/model already in SDRAM")
     a = ap.parse_args()
@@ -156,5 +172,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
-
