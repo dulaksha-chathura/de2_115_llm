@@ -1,3 +1,60 @@
+# DE2-115 LLM Accelerator — Demo Run Guide
+
+## 1. Program the FPGA (One Time)
+Open Quartus Prime Programmer and flash:
+`quartus/output_files/de2_115_llm.sof`
+
+---
+
+## 2. Run `stories260K` (`model.bin` + `tok512.bin`)
+
+### Hardware Accelerator Mode (`256` steps)
+```powershell
+cd E:\de2_115_llm\host
+python run.py gen --model model.bin --tokenizer tok512.bin --mode accel --steps 256 --prompt "Once upon a time"
+```
+
+### CPU vs. Accelerator Bit-Exact Comparison (`256` steps)
+```powershell
+cd E:\de2_115_llm\host
+python run.py gen --model model.bin --tokenizer tok512.bin --mode compare --steps 256 --prompt "Once upon a time"
+```
+
+---
+
+## 3. Run `stories42M` (`model_42m.bin` + `tokenizer_42m.bin`)
+
+### First Upload & Run (`256` steps)
+```powershell
+cd E:\de2_115_llm\host
+python run.py gen --model model_42m.bin --tokenizer tokenizer_42m.bin --mode accel --steps 256 --prompt "Once upon a time"
+```
+
+### Subsequent Fast Runs (`--no-upload`, `256` steps — while board stays powered on)
+```powershell
+cd E:\de2_115_llm\host
+python run.py gen --model model_42m.bin --tokenizer tokenizer_42m.bin --mode accel --steps 256 --prompt "Once upon a time" --no-upload
+```
+
+---
+
+## 4. Custom Prompts & Step Sizes
+Replace `--prompt` and `--steps` (`stories260K` supports up to `512` steps; `stories42M` supports up to `256` steps):
+```powershell
+cd E:\de2_115_llm\host
+python run.py gen --model model_42m.bin --tokenizer tokenizer_42m.bin --mode accel --steps 256 --prompt "Once upon a time"
+```
+
+---
+
+## 5. SDRAM Memory Test
+```powershell
+cd E:\de2_115_llm\host
+python run.py memtest
+```
+__________________________________________________________________________________________________________
+
+
 # stories260K on DE2-115 (no Platform Designer needed)
 
     rtl/      top level + PLL, SDRAM controller, JTAG master, accelerator, PicoRV32

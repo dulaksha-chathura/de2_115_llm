@@ -23,9 +23,14 @@ def load(path):
     w["out"] = w["emb"] if tied else f[p:p+n_out].reshape(vocab, dim)
     return (dim, hid, nl, nh, nkv, vocab, seq), w
 
-def export(cfg, w, path):
+def export(cfg, w, path, emb8=None):
     dim, hid, nl, nh, nkv, vocab, seq = cfg
     hs = dim // nh
+    assert dim % 4 == 0 and hid % 4 == 0 and dim <= 2048 and hid <= 2048 and nl <= 16, "unsupported model shape"
+    if emb8 is None:            # int32 embeddings of large models do not fit in 64 MB
+        emb8 = vocab * dim * 4 > 8 << 20
+    tied = w["out"] is w["emb"]
+    assert tied or not emb8, "int8 embedding needs tied output weights"
     head = np.zeros(256, "<i4")
     head[:8] = [0x4C4C4D31, *cfg]
     blob = bytearray()
@@ -33,7 +38,7 @@ def export(cfg, w, path):
         while len(blob) % 4: blob.append(0)
         off = 1024 + len(blob); blob.extend(a.tobytes()); return off
     q16 = lambda a: np.round(np.asarray(a, "f8") * 65536).astype("<i4")
-    head[8] = add(q16(w["emb"]))
+    if not emb8: head[8] = add(q16(w["emb"]))
     ang = np.arange(seq)[:, None] / 10000.0 ** (np.arange(0, hs, 2) / hs)
     head[9] = add(q16(np.stack([np.cos(ang), np.sin(ang)], -1)))
     head[10], head[11], head[12] = add(q16(w["ra"])), add(q16(w["rf"])), add(q16(w["rn"]))
@@ -45,10 +50,13 @@ def export(cfg, w, path):
     for l in range(nl):
         for j, name in enumerate(["wq", "wk", "wv", "wo", "w1", "w2", "w3"]):
             mat(l*7+j, w[name][l])
-    mat(nl*7, w["out"])
+    mat(nl*7, w["out"])          # must stay last: the firmware finds the model end from it
+    if emb8:
+        head[8], head[251] = head[14+2*nl*7], 1
+    assert 1024 + len(blob) < 62 << 20, "model too large for the 64 MB SDRAM"
     while len(blob) % 4: blob.append(0)
     open(path, "wb").write(head.tobytes() + bytes(blob))
-    print(f"{path}: {1024+len(blob)} bytes, config {cfg}")
+    print(f"{path}: {1024+len(blob)} bytes, config {cfg}, embedding {'int8' if emb8 else 'int32'}")
 
 if __name__ == "__main__":
     export(*load(sys.argv[1]), sys.argv[2] if len(sys.argv) > 2 else "model.bin")

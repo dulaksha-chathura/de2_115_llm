@@ -4,7 +4,11 @@
 import argparse, atexit, os, random, socket, struct, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-MODEL, MB, CLK = 0x08000000, 0x08200000, 50e6
+MODEL, MB, CLK = 0x08000000, 0x0BF00000, 100e6   # PLL: 50 MHz x 2
+MB_PROF, MB_PROMPT, MB_OUT = 16, 1024, 4096       # mailbox word offsets, as in llm.c
+ERRORS = {0xBAD00000: "firmware found no model in SDRAM",
+          0xBAD00001: "model plus KV cache does not fit in SDRAM",
+          0xBAD00002: "model shape does not fit the accelerator or on-chip memory"}
 
 class JTAG:
     def __init__(self):
@@ -73,6 +77,10 @@ class JTAG:
         self.shift(1, 32, addr)
         return [int(self.shift(3, 32, 0), 16) for _ in range(n)]
 
+# same order as the P_ enum in llm.c
+BUCKETS = ["other", "quantize/rescale", "matmul", "RMSNorm", "RoPE + KV write",
+           "attention Q.K", "attention softmax", "attention Att.V", "SiLU"]
+
 def load_tok(path):
     d = open(path, "rb").read(); p = 4; vocab = []; scores = []
     while p < len(d):
@@ -98,26 +106,33 @@ def generate(j, a, vocab, scores, mode):
     j.cpu(False)
     mb = [0] * 16; mb[5], mb[6], mb[7] = len(prompt), a.steps, mode
     j.write(MB, struct.pack("<16I", *mb))
-    j.write(MB + 0x1000, struct.pack(f"<{len(prompt)}I", *prompt))
+    j.write(MB + 4 * MB_PROMPT, struct.pack(f"<{len(prompt)}I", *prompt))
     j.cpu(True)
     print(a.prompt, end="", flush=True)
     shown = 0
+    tokens = []
     while True:
         status, count = j.read(MB, 2)
-        if status == 0xBAD00000: sys.exit("\nfirmware found no model in SDRAM")
+        if status in ERRORS: sys.exit("\n" + ERRORS[status])
         if count > shown:
-            for t in j.read(MB + 0x100 + 4 * shown, count - shown):
+            for t in j.read(MB + 4 * (MB_OUT + shown), count - shown):
+                tokens.append(t)
                 print(vocab[t].decode("utf8", "replace"), end="", flush=True)
             shown = count
         if status == 0xD0E and shown >= j.read(MB + 4)[0]: break
         time.sleep(0.5)
-    r = j.read(MB, 12)
+    r = j.read(MB, 15)
     total, mv = r[2] | r[3] << 32, r[8] | r[9] << 32
     positions = max(1, len(prompt) - 1 + shown)
     res = dict(mode="accelerator" if r[4] else "CPU only", cycles=total, mv=mv,
-               tps=positions / (total / CLK), bus=r[10], acc_bus=r[11])
+               tps=positions / (total / CLK), bus=r[10], acc_bus=r[11], hash=r[12], tokens=tokens)
     print(f"\n\n[{res['mode']}] {total} cycles ({mv} in matmul), {res['tps']:.2f} tokens/s, "
           f"CPU SDRAM accesses {r[10]}, accelerator {r[11]}")
+    print(f"attention: {'hardware' if r[13] else 'software'}, context used {r[14]}, logits hash {r[12]:08X}")
+    p = j.read(MB + 4 * MB_PROF, 2 * len(BUCKETS))
+    for k, name in enumerate(BUCKETS):
+        c = p[2*k] | p[2*k+1] << 32
+        print(f"  {name:<22}{c:>13,}  {100 * c / total:5.1f}%")
     return res
 
 def main():
@@ -153,6 +168,8 @@ def main():
     c, h = generate(j, a, vocab, scores, 0), generate(j, a, vocab, scores, 1)
     print(f"\nTotal speedup {c['cycles']/h['cycles']:.2f}x, matmul speedup {c['mv']/h['mv']:.2f}x, "
           f"CPU SDRAM accesses reduced {100*(1-h['bus']/c['bus']):.1f}%")
+    same = c["tokens"] == h["tokens"] and c["hash"] == h["hash"]
+    print("Bit-exact check (tokens and all logits):", "PASS" if same else "FAIL")
 
 if __name__ == "__main__":
     main()

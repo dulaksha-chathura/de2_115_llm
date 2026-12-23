@@ -1,25 +1,21 @@
-# Ignore heavy Quartus temporary build folders & intermediate files
+# Quartus temporary build folders & reports (keeps .sof!)
 quartus/db/
 quartus/incremental_db/
-quartus/output_files/*
+quartus/output_files/*.rpt
+quartus/output_files/*.summary
+quartus/output_files/*.pin
+quartus/output_files/*.jdi
+quartus/output_files/*.smsg
+quartus/output_files/*.done
+quartus/output_files/*.qws
+*.qws
+
+# Firmware intermediate build files (keeps firmware.bin!)
 *.elf
 *.o
-*.smsg
-*.rpt
-*.summary
-*.pin
-*.sof
-*.bin
 
-# Explicitly allow the 4 pre-built branch artifacts so `git checkout` swaps them automatically
-!quartus/output_files/de2_115_llm.sof
-!fw/firmware.bin
-!host/model.bin
-!host/tokenizer.bin
-
-
-quartus/output_files/*
-!quartus/output_files/de2_115_llm.sof
-!fw/firmware.bin
-!host/model.bin
-!host/tokenizer.bin
+# Python cache & virtual environments
+__pycache__/
+*.pyc
+.venv*/
+venv/
