@@ -16,7 +16,7 @@ uint8_t *host_mem;
 #define MAXD 64
 #define MAXH 256
 #define MAXV 512
-#define MAXS 256
+#define MAXS 512
 
 static const int32_t *H;            // model header
 static int dim, hid, nl, nh, nkv, vocab, seq, hs, kvdim, use_hw;
