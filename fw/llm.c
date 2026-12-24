@@ -1,4 +1,5 @@
 // llama2.c-style int8 inference on PicoRV32 + llm_accel (matmul) + attn_dot (attention)
+// The matrix engine streams weights while the CPU rescales the previous result.
 // Nothing here is tied to one model or context length: all sizes come from the model
 // header, and the on-chip buffers are laid out at start-up.
 #include <stdint.h>
@@ -31,7 +32,9 @@ static uint32_t host_chip[0x40000 / 4];   // stands in for the on-chip RAMs
 #define DV_ATT   1024
 #define DOT_MAX_HS  256
 #define DOT_MAX_POS 3072
-#define CAP_MAGIC 0x4B560002u // read at IO+0x10
+#define CAP_MAGIC 0x4B560003u // read at IO+0x10
+#define ACC_XBUF  0x10004000u  // inside the matrix engine
+#define ACC_OBUF  0x10008000u  // two banks of 2048 words
 
 #define MAXN     2048         // longest matmul input the accelerator takes
 #define CHUNK    512          // matmul rows per accelerator call for the output layer
@@ -44,8 +47,9 @@ static int32_t inv_sqrt_hs;
 static uint64_t mv_cycles;
 
 static const int32_t *expt, *norm_a, *norm_f, *norm_o, *ropet;
-static int32_t *att, *x, *xn, *q, *k, *v, *o, *h1, *h3;
-static uint32_t xbuf_a, obuf_a, kvbase, smem_top;
+static int32_t *att, *x, *xn, *q, *k, *v, *o, *h1;
+static uint32_t xbuf_a, obuf_a[2], kvbase, smem_top;
+static int32_t *h_gate, *rope_row;
 
 // Result of the output layer, gathered one chunk at a time
 static uint32_t hash;
@@ -117,74 +121,90 @@ static void softmax(int32_t *p, int n) {
     for (int i = 0; i < n; i++) *(p + i) = (int32_t)((*(p + i) * inv) >> 16);
 }
 
-// Quantize x to int8 into XBUF; returns the largest magnitude
-static int32_t quantize(const int32_t *in, int N, int reuse_x) {
+// Quantize x to int8 into XBUF; returns the largest magnitude. One result serves every
+// matrix that multiplies the same x, so x is scanned and packed only once.
+static int32_t quantize(const int32_t *in, int N) {
     int32_t mx = 1;
     for (int i = 0; i < N; i++) { int32_t a = *(in + i) < 0 ? -*(in + i) : *(in + i); if (a > mx) mx = a; }
-    if (!reuse_x) {
-        int64_t mul = (127ll << 24) / mx;
-        uint32_t *xw = (uint32_t *)PTR(xbuf_a);
-        for (int i = 0; i < N; i += 4) {
-            uint32_t w = 0;
-            for (int j = 0; j < 4; j++) w |= (uint32_t)(uint8_t)((*(in + i + j) * mul) >> 24) << (8 * j);
-            *(xw + (i / 4)) = w;
-        }
+    int64_t mul = (127ll << 24) / mx;
+    volatile uint32_t *xw = (volatile uint32_t *)PTR(xbuf_a);
+    for (int i = 0; i < N; i += 4) {
+        uint32_t w = 0;
+        for (int j = 0; j < 4; j++) w |= (uint32_t)(uint8_t)((*(in + i + j) * mul) >> 24) << (8 * j);
+        *(xw + (i / 4)) = w;
     }
+    mark(P_QUANT);
     return mx;
 }
 
-// D rows of weights at waddr, times XBUF, into OBUF
-static void matmul(uint32_t waddr, int N, int D, int reuse_x) {
-    mark(P_QUANT);
+// Start D rows of weights at waddr times XBUF into OBUF[bank]. In hardware this returns at
+// once, and the CPU may work on the other bank until mm_wait().
+static void mm_start(uint32_t waddr, int N, int D, int bank) {
     uint64_t t0 = cycles();
-    BARRIER();   // XBUF must be written before the accelerator starts
+    BARRIER();   // XBUF must be written before the engine starts
 #ifndef HOST
     if (use_hw) {
         *(ACC + 1) = waddr;
-        *(ACC + 2) = xbuf_a;
-        *(ACC + 3) = obuf_a;
         *(ACC + 4) = N;
         *(ACC + 5) = D;
-        *(ACC + 6) = 0;
-        *(ACC + 0) = reuse_x ? 3u : 1u;
-        while (*(ACC + 0) & 1) for (volatile int d = 0; d < 8; d++) ;
+        *(ACC + 6) = (uint32_t)D * (N >> 2);
+        *(ACC + 0) = 1u | ((uint32_t)bank << 1);
     } else
 #endif
     {
         const int8_t *W = (const int8_t *)PTR(waddr);
         const int8_t *xq = (const int8_t *)PTR(xbuf_a);
-        volatile int32_t *acc = (volatile int32_t *)PTR(obuf_a);
+        volatile int32_t *acc = (volatile int32_t *)PTR(obuf_a[bank]);
         for (int r = 0; r < D; r++, W += N) {
             int32_t s = 0;
             for (int c = 0; c < N; c++) s += *(W + c) * *(xq + c);
             *(acc + r) = s;
         }
     }
+    mv_cycles += cycles() - t0;
+    mark(P_MATMUL);
+}
+
+static void mm_wait(void) {
+    uint64_t t0 = cycles();
+#ifndef HOST
+    if (use_hw) while (*(ACC + 0) & 1) ;
+#endif
     BARRIER();
     mv_cycles += cycles() - t0;
     mark(P_MATMUL);
 }
 
-static void matvec_ex(int idx, const int32_t *in, int32_t *out, int N, int D, int reuse_x) {
-    int32_t mx = quantize(in, N, reuse_x);
-    int64_t s = (int64_t)mx * *(H + 15 + 2 * idx) / 127;
-    matmul(MODEL + *(H + 14 + 2 * idx), N, D, reuse_x);
-    volatile int32_t *acc = (volatile int32_t *)PTR(obuf_a);
-    for (int r = 0; r < D; r++) *(out + r) = (int32_t)((*(acc + r) * s) >> 24);
+static inline uint32_t weights(int idx) { return MODEL + *(H + 14 + 2 * idx); }
+static inline int64_t out_scale(int idx, int32_t mx) { return (int64_t)mx * *(H + 15 + 2 * idx) / 127; }
+
+// (a * s) >> 24, using the two-instruction 32x32 multiply whenever s fits (same result)
+static inline int32_t scaled(int32_t a, int64_t s) {
+    if (s == (int32_t)s) return (int32_t)(((int64_t)a * (int32_t)s) >> 24);
+    return (int32_t)((a * s) >> 24);
+}
+
+static void rescale(int bank, int64_t s, int32_t *out, int D) {
+    const volatile int32_t *acc = (const volatile int32_t *)PTR(obuf_a[bank]);
+    for (int r = 0; r < D; r++) *(out + r) = scaled(*(acc + r), s);
     mark(P_QUANT);
 }
 
-// Output layer: vocab rows in chunks, so the vocabulary size is not limited by on-chip RAM
+// Output layer: vocab rows in chunks. The next chunk streams while this one is rescaled.
 static void output_layer(const int32_t *in) {
     int idx = nl * 7;
-    int32_t mx = quantize(in, dim, 0);
-    int64_t s = (int64_t)mx * *(H + 15 + 2 * idx) / 127;
-    volatile int32_t *acc = (volatile int32_t *)PTR(obuf_a);
-    for (int r0 = 0; r0 < vocab; r0 += CHUNK) {
+    int64_t s = out_scale(idx, quantize(in, dim));
+    int bank = 0;
+    mm_start(weights(idx), dim, vocab < CHUNK ? vocab : CHUNK, bank);
+    for (int r0 = 0; r0 < vocab; r0 += CHUNK, bank ^= 1) {
         int D = vocab - r0 < CHUNK ? vocab - r0 : CHUNK;
-        matmul(MODEL + *(H + 14 + 2 * idx) + (uint32_t)r0 * dim, dim, D, r0 != 0);
+        mm_wait();
+        int next = r0 + CHUNK;
+        if (next < vocab)
+            mm_start(weights(idx) + (uint32_t)next * dim, dim, vocab - next < CHUNK ? vocab - next : CHUNK, bank ^ 1);
+        const volatile int32_t *acc = (const volatile int32_t *)PTR(obuf_a[bank]);
         for (int r = 0; r < D; r++) {
-            int32_t l = (int32_t)((*(acc + r) * s) >> 24);
+            int32_t l = scaled(*(acc + r), s);
             hash = ((hash << 5) | (hash >> 27)) ^ (uint32_t)l;
             if (r0 + r == 0 || l > best_val) { best_val = l; best = r0 + r; }
             if (logit_out) *(logit_out + r0 + r) = l;
@@ -193,12 +213,16 @@ static void output_layer(const int32_t *in) {
     }
 }
 
-static inline void matvec(int idx, const int32_t *in, int32_t *out, int N, int D) {
-    matvec_ex(idx, in, out, N, D, 0);
+// One matrix, nothing to overlap with
+static void matvec(int idx, const int32_t *in, int32_t *out, int N, int D) {
+    int64_t s = out_scale(idx, quantize(in, N));
+    mm_start(weights(idx), N, D, 0);
+    mm_wait();
+    rescale(0, s, out, D);
 }
 
-static void rope(int32_t *v, int heads, int pos) {
-    const int32_t *t = ropet + pos * hs;
+static void rope(int32_t *v, int heads) {
+    const int32_t *t = rope_row;
     for (int h = 0; h < heads; h++, v += hs)
         for (int i = 0; i < hs; i += 2) {
             int64_t a = *(v + i), b = *(v + i + 1);
@@ -274,15 +298,26 @@ static void embed(int token) {
 
 static void forward(int token, int pos) {
     embed(token);
+    // only this position's cos/sin row is needed: fetch it from SDRAM once, not per layer and head
+    const int32_t *rt = ropet + pos * hs;
+    for (int i = 0; i < hs; i++) *((volatile int32_t *)rope_row + i) = *(rt + i);
     mark(P_OTHER);
     for (int l = 0; l < nl; l++) {
         rmsnorm(xn, x, norm_a + l * dim);
         mark(P_NORM);
-        matvec_ex(l * 7 + 0, xn, q, dim, dim, 0);
-        matvec_ex(l * 7 + 1, xn, k, dim, kvdim, 1); // Reuse xn in xbuf
-        matvec_ex(l * 7 + 2, xn, v, dim, kvdim, 1);
-        rope(q, nh, pos);
-        rope(k, nkv, pos);
+        // q, k, v share one input: each result is rescaled while the next matrix streams
+        int32_t mx = quantize(xn, dim);
+        mm_start(weights(l * 7 + 0), dim, dim, 0);
+        mm_wait();
+        mm_start(weights(l * 7 + 1), dim, kvdim, 1);
+        rescale(0, out_scale(l * 7 + 0, mx), q, dim);
+        mm_wait();
+        mm_start(weights(l * 7 + 2), dim, kvdim, 0);
+        rescale(1, out_scale(l * 7 + 1, mx), k, kvdim);
+        mm_wait();
+        rescale(0, out_scale(l * 7 + 2, mx), v, kvdim);
+        rope(q, nh);
+        rope(k, nkv);
         uint32_t kc = kvbase + (uint32_t)l * max_pos * kvdim * 8;
         uint32_t vc = kc + (uint32_t)max_pos * kvdim * 4;
         int32_t *kp = (int32_t *)PTR(kc), *vp = (int32_t *)PTR(vc);
@@ -301,15 +336,24 @@ static void forward(int token, int pos) {
         mark(P_OTHER);
         rmsnorm(xn, x, norm_f + l * dim);
         mark(P_NORM);
-        matvec_ex(l * 7 + 4, xn, h1, dim, hid, 0);
-        matvec_ex(l * 7 + 6, xn, h3, dim, hid, 1);
+        // w1 and w3 share xn. SiLU of w1's result runs while w3 streams.
+        mx = quantize(xn, dim);
+        mm_start(weights(l * 7 + 4), dim, hid, 0);
+        mm_wait();
+        mm_start(weights(l * 7 + 6), dim, hid, 1);
+        rescale(0, out_scale(l * 7 + 4, mx), h1, hid);
         for (int i = 0; i < hid; i++) {
             int32_t a = *(h1 + i), e = qexp(a < 0 ? a : -a);
             int32_t sg = (int32_t)((1ll << 32) / (65536 + e));
             if (a < 0) sg = 65536 - sg;
-            int32_t s = (int32_t)(((int64_t)a * sg) >> 16);
-            *(h1 + i) = (int32_t)(((int64_t)s * *(h3 + i)) >> 16);
+            *(h_gate + i) = (int32_t)(((int64_t)a * sg) >> 16);
         }
+        mark(P_SILU);
+        mm_wait();
+        int64_t s3 = out_scale(l * 7 + 6, mx);
+        const volatile int32_t *a3 = (const volatile int32_t *)PTR(obuf_a[1]);
+        for (int i = 0; i < hid; i++)
+            *(h1 + i) = (int32_t)(((int64_t)*(h_gate + i) * scaled(*(a3 + i), s3)) >> 16);
         mark(P_SILU);
         matvec(l * 7 + 5, h1, q, hid, dim);
         for (int i = 0; i < dim; i++) *(x + i) += *(q + i);
@@ -369,19 +413,23 @@ static uint32_t init(int steps) {
     int maxd = maxn > kvdim ? maxn : kvdim;
     if (maxd < CHUNK) maxd = CHUNK;
     uint32_t a_att = alloc(steps), a_vec = alloc(4 * dim + 2 * kvdim + 2 * hid);
+    // software matmul keeps its buffers in shared memory; the engine has its own
     xbuf_a = alloc(maxn / 4);
-    obuf_a = alloc(maxd);
-    uint32_t a_exp = alloc(65);
-    if (!a_att || !a_vec || !xbuf_a || !obuf_a || !a_exp) return 0xBAD00002u;
+    obuf_a[0] = alloc(maxd);
+    obuf_a[1] = alloc(maxd);
+    uint32_t a_exp = alloc(65), a_rope = alloc(hs);
+    if (maxd > MAXN || !a_att || !a_vec || !xbuf_a || !obuf_a[0] || !obuf_a[1] || !a_exp || !a_rope)
+        return 0xBAD00002u;
+    rope_row = (int32_t *)PTR(a_rope);
     att = (int32_t *)PTR(a_att);
     x = (int32_t *)PTR(a_vec); xn = x + dim; q = xn + dim; o = q + dim;
-    k = o + dim; v = k + kvdim; h1 = v + kvdim; h3 = h1 + hid;
+    k = o + dim; v = k + kvdim; h1 = v + kvdim; h_gate = h1 + hid;
     copy_words(a_exp, sect(13), 65);
     expt = (const int32_t *)PTR(a_exp);
     norm_a = cached(sect(10), (uint32_t)nl * dim);
     norm_f = cached(sect(11), (uint32_t)nl * dim);
     norm_o = cached(sect(12), dim);
-    ropet = cached(sect(9), (uint32_t)steps * hs);
+    ropet = sect(9);
     return 0;
 }
 
@@ -400,7 +448,13 @@ int main(void) {
     if (err) { *(mb + 0) = err; for (;;) ; }
     steps = max_pos;
     use_hw = *(mb + 7) == 2 ? (*(IO + 1) & 1) : *(mb + 7);
-    use_dot = use_hw && *(IO + 4) == CAP_MAGIC && hs <= DOT_MAX_HS && max_pos <= DOT_MAX_POS;
+    if (use_hw && *(IO + 4) != CAP_MAGIC) { *(mb + 0) = 0xBAD00003u; for (;;) ; }  // old bitstream
+    use_dot = use_hw && hs <= DOT_MAX_HS && max_pos <= DOT_MAX_POS;
+    if (use_hw) {
+        xbuf_a = ACC_XBUF;
+        obuf_a[0] = ACC_OBUF;
+        obuf_a[1] = ACC_OBUF + 0x2000u;
+    }
     logit_out = 0;
     *(mb + 4) = use_hw;
     *(mb + 13) = use_dot;
