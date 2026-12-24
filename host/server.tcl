@@ -16,7 +16,9 @@ proc handle_client {sock addr port} {
         }
         lassign $line ir len val
         set ok 0
-        for {set attempt 0} {$attempt < 5} {incr attempt} {
+        # a burst write (IR 2) is not retried here: run.py re-sends the address first
+        set tries [expr {$ir == 2 ? 1 : 5}]
+        for {set attempt 0} {$attempt < $tries} {incr attempt} {
             if {![catch {
                 device_virtual_ir_shift -instance_index 0 -ir_value $ir -no_captured_ir_value
                 set r [device_virtual_dr_shift -instance_index 0 -length $len -dr_value $val -value_in_hex]
@@ -39,5 +41,3 @@ socket -server handle_client -myaddr 127.0.0.1 25400
 puts "JTAG TCP server listening on 127.0.0.1:25400"
 flush stdout
 vwait forever
-
-
