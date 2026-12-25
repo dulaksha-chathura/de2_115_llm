@@ -19,3 +19,9 @@ __pycache__/
 *.pyc
 .venv*/
 venv/
+
+sim/work/
+sim/*.do
+sim/__pycache__/
+transcript
+*.wlf
