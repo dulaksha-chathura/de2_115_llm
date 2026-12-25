@@ -1,0 +1,51 @@
+# vsim work.tb_system_top -do "wave_tb_system_top.do" 
+# Start time: 15:01:06 on Dec 25,2026
+# Loading sv_std.std
+# Loading work.tb_system_top
+# Loading work.de2_115_llm
+# Loading work.altpll
+# Loading work.jtag_master
+# Loading work.sld_virtual_jtag
+# Loading work.dcfifo
+# Loading work.picorv32
+# Loading work.attn_dot
+# Loading work.llm_accel
+# Loading work.sdram_ctrl
+# Loading work.sdram_model
+# Loading work.picorv32_pcpi_fast_mul
+# Loading work.picorv32_pcpi_div
+# ** Warning: (vsim-2685) [TFMPC] - Too few port connections for 'u_vj'.  Expected 13, found 8.
+#    Time: 0 ps  Iteration: 0  Instance: /tb_system_top/dut_top/u_jtag/u_vj File: E:/de2_115_llm/rtl/jtag_master.sv Line: 27
+# ** Warning: (vsim-3722) E:/de2_115_llm/rtl/jtag_master.sv(27): [TFMPC] - Missing connection for port 'virtual_state_e1dr'.
+# ** Warning: (vsim-3722) E:/de2_115_llm/rtl/jtag_master.sv(27): [TFMPC] - Missing connection for port 'virtual_state_pdr'.
+# ** Warning: (vsim-3722) E:/de2_115_llm/rtl/jtag_master.sv(27): [TFMPC] - Missing connection for port 'virtual_state_e2dr'.
+# ** Warning: (vsim-3722) E:/de2_115_llm/rtl/jtag_master.sv(27): [TFMPC] - Missing connection for port 'virtual_state_uir'.
+# ** Warning: (vsim-3722) E:/de2_115_llm/rtl/jtag_master.sv(27): [TFMPC] - Missing connection for port 'virtual_state_cir'.
+# ** Warning: (vsim-2685) [TFMPC] - Too few port connections for 'u_wfifo'.  Expected 9, found 7.
+#    Time: 0 ps  Iteration: 0  Instance: /tb_system_top/dut_top/u_jtag/u_wfifo File: E:/de2_115_llm/rtl/jtag_master.sv Line: 68
+# ** Warning: (vsim-3722) E:/de2_115_llm/rtl/jtag_master.sv(68): [TFMPC] - Missing connection for port 'aclr'.
+# ** Warning: (vsim-3722) E:/de2_115_llm/rtl/jtag_master.sv(68): [TFMPC] - Missing connection for port 'wrfull'.
+# ** Warning: (vsim-2685) [TFMPC] - Too few port connections for 'u_cpu'.  Expected 27, found 14.
+#    Time: 0 ps  Iteration: 0  Instance: /tb_system_top/dut_top/u_cpu File: E:/de2_115_llm/rtl/de2_115_llm.sv Line: 50
+# ** Warning: (vsim-3722) E:/de2_115_llm/rtl/de2_115_llm.sv(50): [TFMPC] - Missing connection for port 'mem_instr'.
+# ** Warning: (vsim-3722) E:/de2_115_llm/rtl/de2_115_llm.sv(50): [TFMPC] - Missing connection for port 'mem_la_read'.
+# ** Warning: (vsim-3722) E:/de2_115_llm/rtl/de2_115_llm.sv(50): [TFMPC] - Missing connection for port 'mem_la_write'.
+# ** Warning: (vsim-3722) E:/de2_115_llm/rtl/de2_115_llm.sv(50): [TFMPC] - Missing connection for port 'mem_la_addr'.
+# ** Warning: (vsim-3722) E:/de2_115_llm/rtl/de2_115_llm.sv(50): [TFMPC] - Missing connection for port 'mem_la_wdata'.
+# ** Warning: (vsim-3722) E:/de2_115_llm/rtl/de2_115_llm.sv(50): [TFMPC] - Missing connection for port 'mem_la_wstrb'.
+# ** Warning: (vsim-3722) E:/de2_115_llm/rtl/de2_115_llm.sv(50): [TFMPC] - Missing connection for port 'pcpi_valid'.
+# ** Warning: (vsim-3722) E:/de2_115_llm/rtl/de2_115_llm.sv(50): [TFMPC] - Missing connection for port 'pcpi_insn'.
+# ** Warning: (vsim-3722) E:/de2_115_llm/rtl/de2_115_llm.sv(50): [TFMPC] - Missing connection for port 'pcpi_rs1'.
+# ** Warning: (vsim-3722) E:/de2_115_llm/rtl/de2_115_llm.sv(50): [TFMPC] - Missing connection for port 'pcpi_rs2'.
+# ** Warning: (vsim-3722) E:/de2_115_llm/rtl/de2_115_llm.sv(50): [TFMPC] - Missing connection for port 'eoi'.
+# ** Warning: (vsim-3722) E:/de2_115_llm/rtl/de2_115_llm.sv(50): [TFMPC] - Missing connection for port 'trace_valid'.
+# ** Warning: (vsim-3722) E:/de2_115_llm/rtl/de2_115_llm.sv(50): [TFMPC] - Missing connection for port 'trace_data'.
+# do wave_tb_system_top.do
+# PASS [system_top]: PicoRV32 booted from BRAM and wrote LEDR = 42 (trap=0)
+# ** Note: $finish    : E:/de2_115_llm/sim/tb_system_top.sv(43)
+#    Time: 2045 ns  Iteration: 1  Instance: /tb_system_top
+# Break in Module tb_system_top at E:/de2_115_llm/sim/tb_system_top.sv line 43
+# 0 ps
+# 2147250 ps
+# End time: 15:02:25 on Dec 25,2026, Elapsed time: 0:01:19
+# Errors: 0, Warnings: 23
